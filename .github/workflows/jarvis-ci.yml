@@ -78,7 +78,12 @@ jobs:
           set -euo pipefail
           for module in gcp gcp/network aws azure bootstrap/gcp live/gcp/dev live/gcp/stage live/gcp/prod; do
             terraform -chdir="terraform/$module" init -backend=false -input=false
-            terraform -chdir="terraform/$module" validate
+            # The reusable GCP module requires provider aliases supplied by its
+            # callers. Validate it through all three live roots below; its
+            # mocked IAM and guardrail tests still run independently.
+            if [[ "$module" != gcp ]]; then
+              terraform -chdir="terraform/$module" validate
+            fi
           done
       - name: Test GCP state bootstrap controls
         run: terraform -chdir=terraform/bootstrap/gcp test
