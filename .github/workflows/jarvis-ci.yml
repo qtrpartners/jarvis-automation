@@ -144,6 +144,7 @@ jobs:
   image-test:
     needs: [authorize, lint-and-test, terraform, host-image-template, security]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -173,6 +174,28 @@ jobs:
           cache-to: type=gha,mode=max,scope=validation-${{ matrix.cloud }}
       - name: Smoke all image roles
         run: scripts/smoke-image.sh jarvis-ci:${{ matrix.cloud }}-${{ github.sha }} ${{ matrix.cloud }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.5"
+          python-version: "3.12"
+      - name: Install isolated browser qualification runner
+        run: |
+          uv sync --frozen --extra dev --extra qualification
+          uv run --frozen python -m playwright install --with-deps chromium
+      - name: Qualify both editors in the exact provider image
+        env:
+          JARVIS_MARIMO_IMAGE: jarvis-ci:${{ matrix.cloud }}-${{ github.sha }}
+          JARVIS_MARIMO_CLOUD: ${{ matrix.cloud }}
+          JARVIS_NOTEBOOK_BROWSER: "1"
+          JARVIS_NOTEBOOK_EVIDENCE: notebook-${{ matrix.cloud }}.json
+        run: uv run --frozen pytest -q tests/test_ctl/test_marimo_compose_live.py
+      - name: Retain bounded notebook qualification evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: notebook-${{ matrix.cloud }}-${{ github.sha }}
+          path: notebook-${{ matrix.cloud }}.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Generate image SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
