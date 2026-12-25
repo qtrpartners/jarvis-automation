@@ -147,7 +147,7 @@ jobs:
 
   image-test:
     needs: [authorize, lint-and-test, terraform, host-image-template, security]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
