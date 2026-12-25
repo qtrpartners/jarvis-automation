@@ -80,12 +80,7 @@ jobs:
           # through all three live roots, then exercise its aliased mock tests.
           for module in gcp/network aws azure bootstrap/gcp live/gcp/dev live/gcp/stage live/gcp/prod; do
             terraform -chdir="terraform/$module" init -backend=false -input=false
-            # The reusable GCP module requires provider aliases supplied by its
-            # callers. Validate it through all three live roots below; its
-            # mocked IAM and guardrail tests still run independently.
-            if [[ "$module" != gcp ]]; then
-              terraform -chdir="terraform/$module" validate
-            fi
+            terraform -chdir="terraform/$module" validate
           done
       - name: Test GCP state bootstrap controls
         run: terraform -chdir=terraform/bootstrap/gcp test
