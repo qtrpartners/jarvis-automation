@@ -76,21 +76,20 @@ jobs:
       - name: Validate provider modules
         run: |
           set -euo pipefail
-          for module in gcp gcp/network aws azure bootstrap/gcp live/gcp/dev live/gcp/stage live/gcp/prod; do
+          # The GCP child requires google.billing from its caller. Validate it
+          # through all three live roots, then exercise its aliased mock tests.
+          for module in gcp/network aws azure bootstrap/gcp live/gcp/dev live/gcp/stage live/gcp/prod; do
             terraform -chdir="terraform/$module" init -backend=false -input=false
-            # The reusable GCP module requires provider aliases supplied by its
-            # callers. Validate it through all three live roots below; its
-            # mocked IAM and guardrail tests still run independently.
-            if [[ "$module" != gcp ]]; then
-              terraform -chdir="terraform/$module" validate
-            fi
+            terraform -chdir="terraform/$module" validate
           done
       - name: Test GCP state bootstrap controls
         run: terraform -chdir=terraform/bootstrap/gcp test
       - name: Test GCP private network controls
         run: terraform -chdir=terraform/gcp/network test
       - name: Test GCP identity and IAM controls
-        run: terraform -chdir=terraform/gcp test
+        run: |
+          terraform -chdir=terraform/gcp init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=terraform/gcp test
       - name: Test AWS and Azure storage boundaries
         run: |
           set -euo pipefail
@@ -148,7 +147,8 @@ jobs:
 
   image-test:
     needs: [authorize, lint-and-test, terraform, host-image-template, security]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -178,6 +178,28 @@ jobs:
           cache-to: type=gha,mode=max,scope=validation-${{ matrix.cloud }}
       - name: Smoke all image roles
         run: scripts/smoke-image.sh jarvis-ci:${{ matrix.cloud }}-${{ github.sha }} ${{ matrix.cloud }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.5"
+          python-version: "3.12"
+      - name: Install isolated browser qualification runner
+        run: |
+          uv sync --frozen --extra dev --extra qualification
+          uv run --frozen python -m playwright install --with-deps chromium
+      - name: Qualify both editors in the exact provider image
+        env:
+          JARVIS_MARIMO_IMAGE: jarvis-ci:${{ matrix.cloud }}-${{ github.sha }}
+          JARVIS_MARIMO_CLOUD: ${{ matrix.cloud }}
+          JARVIS_NOTEBOOK_BROWSER: "1"
+          JARVIS_NOTEBOOK_EVIDENCE: notebook-${{ matrix.cloud }}.json
+        run: uv run --frozen pytest -q tests/test_ctl/test_marimo_compose_live.py
+      - name: Retain bounded notebook qualification evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: notebook-${{ matrix.cloud }}-${{ github.sha }}
+          path: notebook-${{ matrix.cloud }}.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Generate image SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
@@ -200,3 +222,38 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+      - name: Export the tested Azure runtime for private native qualification
+        if: matrix.cloud == 'azure'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker save "jarvis-ci:azure-$SOURCE_SHA" | gzip -1 > azure-runtime.tar.gz
+          python - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          source = os.environ['SOURCE_SHA']
+          digest = hashlib.sha256()
+          with Path('azure-runtime.tar.gz').open('rb') as stream:
+              for block in iter(lambda: stream.read(1024 * 1024), b''):
+                  digest.update(block)
+          image = subprocess.check_output(
+              ['docker','image','inspect','--format','{{.Id}}','jarvis-ci:azure-' + source],
+              text=True).strip()
+          Path('azure-runtime.json').write_text(json.dumps({
+              'schema_version': 1, 'source_sha': source, 'cloud': 'azure',
+              'image_id': image, 'archive_sha256': digest.hexdigest(),
+              'lock_sha256': hashlib.sha256(Path('uv.lock').read_bytes()).hexdigest(),
+          }, sort_keys=True) + '\n')
+          PY
+      - name: Retain the exact tested Azure bytes for one day
+        if: matrix.cloud == 'azure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azure-runtime-${{ github.sha }}
+          path: |
+            azure-runtime.tar.gz
+            azure-runtime.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
